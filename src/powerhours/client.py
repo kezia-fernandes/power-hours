@@ -25,7 +25,8 @@ class EnergyChartsError(RuntimeError):
 
 
 class EnergyChartsClient:
-    """Polite API client: spaces out requests and waits when the server says 429."""
+    """Polite API client: spaces out requests, waits when the server says 429,
+    and retries a few times with growing waits when the server is briefly down (5xx)."""
 
     def __init__(
         self,
@@ -35,6 +36,7 @@ class EnergyChartsClient:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         max_retries: int = 4,
+        server_error_wait: float = 60.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.min_interval = min_interval
@@ -42,6 +44,7 @@ class EnergyChartsClient:
         self._sleep = sleep
         self._clock = clock
         self.max_retries = max_retries
+        self.server_error_wait = server_error_wait
         self._last_request: dict[str, float] = {}  # rate limits are per endpoint
 
     def get(self, endpoint: str, **params: Any) -> dict:
@@ -58,6 +61,10 @@ class EnergyChartsClient:
                 retry_after = float(response.headers.get("Retry-After", self.min_interval))
                 self._sleep(retry_after + 1)
                 continue
+            if response.status_code >= 500 and attempt < self.max_retries:
+                # Server briefly unavailable: wait 1, 2, 4, 8 minutes before giving up.
+                self._sleep(self.server_error_wait * 2**attempt)
+                continue
             if response.status_code == 404:
                 # The API uses 404 for "no data for this period (yet)".
                 return {"endpoint": endpoint, "data": [], "series": []}
@@ -67,7 +74,7 @@ class EnergyChartsClient:
                 )
             return response.json()
 
-        raise EnergyChartsError(f"{endpoint}: still rate limited after {self.max_retries} retries")
+        raise EnergyChartsError(f"{endpoint}: still failing after {self.max_retries} retries")
 
     def _wait_for_slot(self, endpoint: str) -> None:
         last = self._last_request.get(endpoint)

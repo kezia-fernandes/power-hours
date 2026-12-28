@@ -70,3 +70,24 @@ def test_client_waits_between_requests_and_retries_on_429():
 def test_404_means_no_data_yet():
     client = EnergyChartsClient(session=FakeSession([FakeResponse(404)]))
     assert client.get("price_next_day")["data"] == []
+
+
+def test_server_error_is_retried_with_growing_waits():
+    sleeps = []
+    session = FakeSession([FakeResponse(503), FakeResponse(503), FakeResponse(200, {"data": [1]})])
+    client = EnergyChartsClient(
+        session=session, sleep=sleeps.append, min_interval=0, server_error_wait=60
+    )
+    assert client.get("price", bzn="DE-LU") == {"data": [1]}
+    assert sleeps == [60, 120]
+
+
+def test_server_error_raises_after_last_retry():
+    import pytest
+
+    from powerhours.client import EnergyChartsError
+
+    session = FakeSession([FakeResponse(503)] * 3)
+    client = EnergyChartsClient(session=session, sleep=lambda s: None, max_retries=2)
+    with pytest.raises(EnergyChartsError, match="503"):
+        client.get("price", bzn="DE-LU")
